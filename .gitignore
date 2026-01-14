@@ -60,3 +60,5 @@ optimization_work/
 optimization_work_gfx950/
 optimization_work_a8w8/
 optimization_work_a8w8/
+optimization_work_a8w8_msk0/*
+*.s
