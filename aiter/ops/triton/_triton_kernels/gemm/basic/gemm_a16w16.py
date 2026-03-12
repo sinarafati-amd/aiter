@@ -144,19 +144,18 @@ def _gemm_a16_w16_kernel(
         k_span = split_k_end - split_k_start
         num_k_iter = tl.cdiv(k_span, BLOCK_SIZE_K)
 
-        for k in range(num_k_iter):
-            # Load the next block of A and B, generate a mask by checking the K dimension.
-            # If it is out of bounds, set it to 0.
+        for k in tl.range(num_k_iter, num_stages=2):
             if EVEN_K:
                 a = tl.load(a_ptrs)
                 b = tl.load(b_ptrs, cache_modifier=cache_modifier)
             else:
+                k_remaining = k_span - k * BLOCK_SIZE_K
                 a = tl.load(
-                    a_ptrs, mask=offs_k[None, :] < k_span - k * BLOCK_SIZE_K, other=0.0
+                    a_ptrs, mask=offs_k[None, :] < k_remaining, other=0.0
                 )
                 b = tl.load(
                     b_ptrs,
-                    mask=offs_k[:, None] < k_span - k * BLOCK_SIZE_K,
+                    mask=offs_k[:, None] < k_remaining,
                     other=0.0,
                     cache_modifier=cache_modifier,
                 )
@@ -249,10 +248,86 @@ def _gemm_a16w16_reduce_kernel(
     tl.store(c_out_ptrs, c)
 
 
+_SHAPE_SPECIFIC_OVERRIDES = {
+    "gfx950": {
+        "640_2880": {
+            "M_LEQ_4": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 4,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_8": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 4,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_16": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_32": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_64": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+        },
+        "2880_512": {
+            "M_LEQ_4": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 4, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_8": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 4, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+        },
+        "128_2880": {
+            "M_LEQ_4": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 16, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 4,
+                "waves_per_eu": 4, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+            "M_LEQ_16": {
+                "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 16, "BLOCK_SIZE_K": 256,
+                "GROUP_SIZE_M": 1, "NUM_KSPLIT": 2,
+                "waves_per_eu": 2, "matrix_instr_nonkdim": 16,
+                "cache_modifier": ".cg", "num_warps": 4, "num_stages": 2,
+            },
+        },
+    },
+}
+
+
 def _get_config(
     M: int,
     N: int,
     K: int,
 ):
+    from aiter.ops.triton.utils._triton import arch_info
+
+    dev = arch_info.get_arch()
+    overrides = _SHAPE_SPECIFIC_OVERRIDES.get(dev, {}).get(f"{N}_{K}", {})
+    if overrides:
+        for bound in [4, 8, 16, 32, 64, 128, 256]:
+            m_key = f"M_LEQ_{bound}"
+            if M <= bound and m_key in overrides:
+                return compute_splitk_params(dict(overrides[m_key]), K), True
+
     config, is_tunned = get_gemm_config("GEMM-A16W16", M, N, K)
     return compute_splitk_params(config, K), is_tunned
